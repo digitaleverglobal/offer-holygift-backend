@@ -191,4 +191,16 @@ const upsert = async (settingType, payload) => {
   return row;
 };
 
-module.exports = { getByType, getPublic, upsert };
+// SSLCommerz credentials saved in the admin Payment Gateway page (payment_gateway.sslcommerz).
+// Returned only to the Next.js server (see getSslcommerzForServer), never in public settings.
+const getSslcommerzForServer = async () => {
+  const row = await db.siteSetting.findOne({ where: { settingType: "payment_gateway" } });
+  const cfg = normalizeSettingData(row?.data)?.sslcommerz;
+  if (!cfg || typeof cfg !== "object" || cfg.status === false) return null;
+  const storeId = String(cfg.storeId || "").trim();
+  const storePassword = String(cfg.storePassword || "").trim();
+  if (!storeId || !storePassword) return null;
+  return { storeId, storePassword, isLive: cfg.isLive === true || cfg.isLive === "true" };
+};
+
+module.exports = { getByType, getPublic, upsert, getSslcommerzForServer };
