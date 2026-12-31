@@ -37,6 +37,15 @@ module.exports = (sequelize, DataTypes) => {
       // Delivery charge fixed when sent; courierCodAmount includes cross products.
       codAmount:      { type: DataTypes.DECIMAL(10, 2), allowNull: true },
       courierCodAmount: { type: DataTypes.DECIMAL(10, 2), allowNull: true },
+      // District picked on the form (English name, see scratchCard.delivery.js).
+      district:       { type: DataTypes.STRING(64), allowNull: true },
+      // Online delivery-charge payment (SSLCommerz). null = no online payment
+      // (claims made before it existed); otherwise "pending" | "paid" | "failed".
+      paymentStatus:  { type: DataTypes.STRING(16), allowNull: true },
+      paymentAmount:  { type: DataTypes.DECIMAL(10, 2), allowNull: true },
+      paymentTranId:  { type: DataTypes.STRING(64), allowNull: true },
+      paymentValId:   { type: DataTypes.STRING(64), allowNull: true },
+      paidAt:         { type: DataTypes.DATE,       allowNull: true },
       deletedAt:{ type: DataTypes.DATE,        allowNull: true },
     },
     // The unique index on referenceCode is added by ensureScratchCardColumns

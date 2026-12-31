@@ -2496,4 +2496,68 @@ const OrderService = {
   },
 };
 
+// ---- Online (SSLCommerz) payment for product orders ----
+// The amount is the server-priced totalBill saved at checkout, never a browser value.
+// Payment state lives in the order's note meta: "unverified" -> "paid" | "failed".
+const ONLINE_PAYMENT_ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+
+const findOrderForPayment = (invoiceId, transaction) => {
+  const raw = String(invoiceId || "").trim();
+  if (/^\d+$/.test(raw)) return Order.findOne({ where: { Id: Number(raw) }, transaction });
+  if (!/^[A-Za-z0-9-]{1,60}$/.test(raw)) return null;
+  return Order.findOne({ where: { orderId: { [Op.in]: orderIdVariants(raw) } }, transaction });
+};
+
+// What the Next.js server needs before it starts an SSLCommerz session.
+const getOnlinePaymentForOrder = async (invoiceId) => {
+  const order = await findOrderForPayment(invoiceId);
+  if (!order) throw new ApiError(404, "Order payment not found");
+  const meta = parseOrderMeta(order.note);
+  return {
+    orderId: order.orderId,
+    amount: Number(order.totalBill),
+    paymentMethod: meta.paymentMethod || "cod",
+    paymentStatus: meta.paymentStatus || "pending",
+  };
+};
+
+// Result of an SSLCommerz payment, already validated by the Next.js server.
+const recordOnlinePaymentForOrder = (invoiceId, { status, tranId, valId, amount }) =>
+  withOrderWriteLock(async (transaction) => {
+    const order = await findOrderForPayment(invoiceId, transaction);
+    if (!order) throw new ApiError(404, "Order payment not found");
+    const meta = parseOrderMeta(order.note);
+    if (!meta.__frontendOrder || meta.paymentMethod !== "sslcommerz") {
+      throw new ApiError(409, "Order is not an online payment order");
+    }
+    // A repeated callback for a paid order changes nothing.
+    if (meta.paymentStatus === "paid") return { orderId: order.orderId, paymentStatus: "paid" };
+
+    if (status === "paid") {
+      if (Math.abs(Number(amount) - Number(order.totalBill)) > 0.005) {
+        throw new ApiError(400, "Payment amount does not match");
+      }
+      // One SSLCommerz validation id pays one order only.
+      if (valId) {
+        if (!ONLINE_PAYMENT_ID_PATTERN.test(String(valId))) throw new ApiError(400, "Invalid validation id");
+        const reused = await Order.findOne({
+          where: { Id: { [Op.ne]: order.Id }, note: { [Op.like]: `%"paymentValId":"${valId}"%` } },
+          transaction,
+        });
+        if (reused) throw new ApiError(409, "Payment already used for another order");
+      }
+      meta.paymentStatus = "paid";
+      meta.paymentTranId = tranId || null;
+      meta.paymentValId = valId || null;
+      meta.paidAt = new Date().toISOString();
+    } else {
+      meta.paymentStatus = "failed";
+      meta.paymentTranId = tranId || null;
+    }
+    await order.update({ note: JSON.stringify(meta) }, { transaction });
+    return { orderId: order.orderId, paymentStatus: meta.paymentStatus };
+  });
+
+Object.assign(OrderService, { getOnlinePaymentForOrder, recordOnlinePaymentForOrder });
+
 module.exports = OrderService;

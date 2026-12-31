@@ -3,6 +3,8 @@ const sendResponse = require("../../../shared/sendResponse");
 const pick         = require("../../../shared/pick");
 const Service      = require("./scratchCard.service");
 const Courier      = require("./scratchCard.courier");
+const ApiError     = require("../../../error/ApiError");
+const { isTrustedProxyRequest } = require("../../utils/clientIp");
 
 const checkPhone = catchAsync(async (req, res) => {
   const result = await Service.checkPhone(req.query.phone);
@@ -17,6 +19,23 @@ const trackByPhone = catchAsync(async (req, res) => {
 const submit = catchAsync(async (req, res) => {
   const result = await Service.submit(req.body, req.file);
   sendResponse(res, { statusCode: 201, success: true, message: "Scratch card submitted", data: result });
+});
+
+// Server-to-server only (the Next.js payment routes): the shared proxy secret must match.
+const requireProxySecret = (req) => {
+  if (!isTrustedProxyRequest(req)) throw new ApiError(403, "Forbidden");
+};
+
+const getOnlinePayment = catchAsync(async (req, res) => {
+  requireProxySecret(req);
+  const result = await Service.getOnlinePayment(req.params.ref);
+  sendResponse(res, { statusCode: 200, success: true, message: "Scratch card payment fetched", data: result });
+});
+
+const recordOnlinePayment = catchAsync(async (req, res) => {
+  requireProxySecret(req);
+  const result = await Service.recordOnlinePayment(req.params.ref, pick(req.body || {}, ["status", "tranId", "valId", "amount"]));
+  sendResponse(res, { statusCode: 200, success: true, message: "Scratch card payment recorded", data: result });
 });
 
 const createByStaff = catchAsync(async (req, res) => {
@@ -77,6 +96,6 @@ const deleteIdFromDB = catchAsync(async (req, res) => {
 });
 
 module.exports = {
-  checkPhone, trackByPhone, submit, createByStaff, getAllFromDB, getStatusCounts, updateOneFromDB, deleteIdFromDB, getAgents, assignToAgent,
+  checkPhone, trackByPhone, submit, getOnlinePayment, recordOnlinePayment, createByStaff, getAllFromDB, getStatusCounts, updateOneFromDB, deleteIdFromDB, getAgents, assignToAgent,
   sendToCourier, syncCourierStatus, unlinkCourier, markStickersPrinted,
 };

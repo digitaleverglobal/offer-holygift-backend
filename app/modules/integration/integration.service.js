@@ -116,7 +116,47 @@ const testCourier = async (provider) => {
   return { provider, connected: true };
 };
 
+// Creates a throwaway SSLCommerz session (amount 1, never paid) to check the store credentials.
+const testSslcommerz = async () => {
+  const config = (await load("payment_gateway")).sslcommerz;
+  if (!config) throw new ApiError(404, "Gateway configuration not found");
+  required(config, ["storeId", "storePassword"]);
+  const isLive = config.isLive === true || config.isLive === "true";
+  const host = isLive ? "https://securepay.sslcommerz.com" : "https://sandbox.sslcommerz.com";
+  const body = new URLSearchParams({
+    store_id: String(config.storeId).trim(),
+    store_passwd: String(config.storePassword).trim(),
+    total_amount: "1.00",
+    currency: "BDT",
+    tran_id: `TEST${Date.now()}`,
+    success_url: "https://example.com/success",
+    fail_url: "https://example.com/fail",
+    cancel_url: "https://example.com/cancel",
+    cus_name: "Connection Test",
+    cus_email: "test@example.com",
+    cus_add1: "N/A",
+    cus_city: "Dhaka",
+    cus_country: "Bangladesh",
+    cus_phone: "01700000000",
+    shipping_method: "NO",
+    product_name: "Connection test",
+    product_category: "General",
+    product_profile: "general",
+    num_of_item: "1",
+  });
+  const json = await request(`${host}/gwprocess/v4/api.php`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body,
+  });
+  if (json?.status !== "SUCCESS") {
+    throw new ApiError(400, `SSLCommerz rejected the store credentials: ${json?.failedreason || json?.status || "unknown error"}`);
+  }
+  return { provider: "sslcommerz", connected: true, mode: isLive ? "live" : "sandbox" };
+};
+
 const testPayment = async (provider) => {
+  if (provider === "sslcommerz") return testSslcommerz();
   const config = (await load("payment_gateway"))[provider];
   if (!config) throw new ApiError(404, "Gateway configuration not found");
   if (provider === "shurjopay") {

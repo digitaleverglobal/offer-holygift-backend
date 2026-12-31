@@ -4,7 +4,8 @@ const pick = require("../../../shared/pick");
 const OrderService = require("./order.service");
 const OrderFraudCheckService = require("./orderFraudCheck.service");
 const TrackingService = require("../tracking/tracking.service");
-const { getClientIp } = require("../../utils/clientIp");
+const { getClientIp, isTrustedProxyRequest } = require("../../utils/clientIp");
+const ApiError = require("../../../error/ApiError");
 
 const createOrder = catchAsync(async (req, res) => {
   // Attribution saved with the order is rebuilt server-side; the client's copy is
@@ -392,5 +393,24 @@ const OrderController = {
   deleteOrder,
   markStickersPrinted,
 };
+
+// Server-to-server only (the Next.js payment routes): the shared proxy secret must match.
+const requireProxySecret = (req) => {
+  if (!isTrustedProxyRequest(req)) throw new ApiError(403, "Forbidden");
+};
+
+const getOnlinePaymentInternal = catchAsync(async (req, res) => {
+  requireProxySecret(req);
+  const result = await OrderService.getOnlinePaymentForOrder(req.params.invoiceId);
+  sendResponse(res, { statusCode: 200, success: true, message: "Order payment fetched", data: result });
+});
+
+const recordOnlinePaymentInternal = catchAsync(async (req, res) => {
+  requireProxySecret(req);
+  const result = await OrderService.recordOnlinePaymentForOrder(req.params.invoiceId, pick(req.body || {}, ["status", "tranId", "valId", "amount"]));
+  sendResponse(res, { statusCode: 200, success: true, message: "Order payment recorded", data: result });
+});
+
+Object.assign(OrderController, { getOnlinePaymentInternal, recordOnlinePaymentInternal });
 
 module.exports = OrderController;

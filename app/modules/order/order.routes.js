@@ -6,6 +6,10 @@ const OrderController = require("./order.controller");
 
 const router = express.Router();
 
+// Next.js payment routes only (x-proxy-secret, checked in the controller).
+router.get("/internal/payment/:invoiceId", OrderController.getOnlinePaymentInternal);
+router.post("/internal/payment/:invoiceId", OrderController.recordOnlinePaymentInternal);
+
 // Public — customers place orders from the website without login
 router.post("/", OrderController.createOrder);
 router.post("/create", OrderController.createOrder);

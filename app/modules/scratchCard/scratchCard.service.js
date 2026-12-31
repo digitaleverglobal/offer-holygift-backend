@@ -7,7 +7,7 @@ const {
   SCRATCH_CARD_CLAIM_TYPES,
 } = require("./scratchCard.constants");
 const { generateReferenceCode, normalizeReferenceCode } = require("./scratchCard.reference");
-const { DELIVERY_AREAS, effectiveArea, getDeliveryCharges, chargeFor } = require("./scratchCard.delivery");
+const { DELIVERY_AREAS, isDistrict, deliveryChargeForDistrict, effectiveArea, getDeliveryCharges, chargeFor } = require("./scratchCard.delivery");
 const ScratchCard = () => db.scratchCard;
 const { normalizeCrossProducts } = require("./scratchCard.crossProducts");
 const { withCrossProductPrices } = require("./scratchCard.pricing");
@@ -18,7 +18,12 @@ const PHONE_PATTERN = /^01\d{9}$/;
 // pagination helper stops at 100).
 const MAX_PAGE_SIZE = 5000;
 
-const countClaimsForPhone = (phone) => ScratchCard().count({ where: { phone } });
+// A claim counts once its delivery charge is paid (or when it never needed a
+// payment). Unpaid or failed form attempts are not a claim yet.
+const COUNTED_CLAIM = { [Op.or]: [{ paymentStatus: null }, { paymentStatus: "paid" }] };
+const UNPAID_STATUSES = ["pending", "failed"];
+
+const countClaimsForPhone = (phone) => ScratchCard().count({ where: { phone, ...COUNTED_CLAIM } });
 
 // Lets the storefront warn about an earlier claim before the card image is uploaded.
 const checkPhone = async (phone) => {
@@ -34,7 +39,7 @@ const trackByPhone = async (phone) => {
   const normalized = String(phone || "").trim();
   if (!PHONE_PATTERN.test(normalized)) throw new ApiError(400, "Invalid phone number");
   const rows = await ScratchCard().findAll({
-    where: { phone: normalized },
+    where: { phone: normalized, ...COUNTED_CLAIM },
     attributes: ["Id", "referenceCode", "prize", "status", "claimType", "courier", "trackingCode", "note", "createdAt", "updatedAt"],
     order: [["createdAt", "DESC"]],
   });
@@ -108,8 +113,12 @@ const createByStaff = async (data, file, user) => {
   });
 };
 
+// Form submit. The claim is saved as "pending" with its delivery charge; the
+// customer then pays that charge online and paymentResult() marks it paid.
 const submit = async (data, file) => {
   const { fullName, phone, address, prize } = claimFields(data);
+  const district = String(data.district || "").trim();
+  if (!isDistrict(district)) throw new ApiError(400, "জেলা নির্বাচন করুন");
   if (!file) throw new ApiError(400, "Scratch card image is required");
 
   // A phone that already claimed may only submit again through the
@@ -120,15 +129,61 @@ const submit = async (data, file) => {
     throw new ApiError(409, "This phone number has already claimed a scratch card prize");
   }
 
-  return createWithReference({
+  // Earlier attempts from this phone that were never paid are replaced by this one.
+  await ScratchCard().destroy({ where: { phone, paymentStatus: { [Op.in]: UNPAID_STATUSES } } });
+
+  const card = await createWithReference({
     fullName,
     phone,
     address,
+    district,
     prize,
     image: file.filename,
     claimType: previousClaims > 0 ? "repeat" : "first",
+    paymentStatus: "pending",
+    paymentAmount: deliveryChargeForDistrict(district),
     ...(previousClaims > 0 ? await inheritedAssignment(phone) : {}),
   });
+  return { referenceCode: card.referenceCode, paymentAmount: Number(card.paymentAmount) };
+};
+
+// Called by the Next.js server (proxy secret) before it starts an SSLCommerz
+// session, so the amount comes from the saved claim, never from the browser.
+const getOnlinePayment = async (referenceCode) => {
+  const reference = normalizeReferenceCode(referenceCode);
+  const card = await ScratchCard().findOne({
+    where: { referenceCode: reference },
+    attributes: ["referenceCode", "paymentStatus", "paymentAmount"],
+  });
+  if (!card || !card.paymentStatus) throw new ApiError(404, "Scratch card payment not found");
+  return {
+    referenceCode: card.referenceCode,
+    paymentStatus: card.paymentStatus,
+    amount: Number(card.paymentAmount),
+  };
+};
+
+// Result of an SSLCommerz payment, already validated by the Next.js server.
+// status "paid" must match the amount saved on the claim; anything else is "failed".
+const recordOnlinePayment = async (referenceCode, { status, tranId, valId, amount }) => {
+  const reference = normalizeReferenceCode(referenceCode);
+  const card = await ScratchCard().findOne({ where: { referenceCode: reference } });
+  if (!card || !card.paymentStatus) throw new ApiError(404, "Scratch card payment not found");
+  // A repeated callback for a paid claim changes nothing.
+  if (card.paymentStatus === "paid") return { referenceCode: reference, paymentStatus: "paid" };
+
+  if (status === "paid") {
+    if (Number(amount) !== Number(card.paymentAmount)) throw new ApiError(400, "Payment amount does not match");
+    // One SSLCommerz validation id pays one claim only.
+    if (valId) {
+      const reused = await ScratchCard().findOne({ where: { paymentValId: String(valId), Id: { [Op.ne]: card.Id } }, attributes: ["Id"] });
+      if (reused) throw new ApiError(409, "Payment already used for another claim");
+    }
+    await card.update({ paymentStatus: "paid", paymentTranId: tranId || null, paymentValId: valId || null, paidAt: new Date() });
+    return { referenceCode: reference, paymentStatus: "paid" };
+  }
+  await card.update({ paymentStatus: "failed", paymentTranId: tranId || null });
+  return { referenceCode: reference, paymentStatus: "failed" };
 };
 
 // Earlier claims from the same phones, so a repeat claim can be checked
@@ -313,7 +368,8 @@ const getAllFromDB = async (filters, options, user) => {
   const reference = normalizeReferenceCode(filters?.reference);
   const phone = String(filters?.phone || "").trim();
   const prize = String(filters?.prize || "").trim();
-  const andConditions = [];
+  // Unpaid form attempts stay out of the admin list.
+  const andConditions = [COUNTED_CLAIM];
   // Tag: "combo_prize" finds cards with more than one prize; "any"/"none" split
   // claims with and without cross products.
   if (filters?.productTag === "combo_prize") {
@@ -465,10 +521,10 @@ const getStatusCounts = async () => {
   const [rows, sent, delivered] = await Promise.all([
     ScratchCard().findAll({
       attributes: ["status", [db.sequelize.fn("COUNT", db.sequelize.col("Id")), "count"]],
-      where: { courier: null }, group: ["status"], raw: true,
+      where: { courier: null, ...COUNTED_CLAIM }, group: ["status"], raw: true,
     }),
-    ScratchCard().count({ where: { courier: { [Op.ne]: null } } }),
-    ScratchCard().count({ where: { courier: { [Op.ne]: null }, status: { [Op.in]: STAGE_STATUSES.delivered } } }),
+    ScratchCard().count({ where: { courier: { [Op.ne]: null }, ...COUNTED_CLAIM } }),
+    ScratchCard().count({ where: { courier: { [Op.ne]: null }, status: { [Op.in]: STAGE_STATUSES.delivered }, ...COUNTED_CLAIM } }),
   ]);
   const counts = Object.fromEntries(SCRATCH_CARD_STATUSES.map((status) => [status, 0]));
   rows.forEach((row) => { counts[row.status] = Number(row.count); });
@@ -583,6 +639,6 @@ const deleteIdFromDB = async (id) => {
 
 module.exports = {
   isCustomer,
-  checkPhone, trackByPhone, submit, createByStaff, getAllFromDB,
+  checkPhone, trackByPhone, submit, getOnlinePayment, recordOnlinePayment, createByStaff, getAllFromDB,
   getStatusCounts, updateOneFromDB, deleteIdFromDB, getAgents, assignToAgent, markStickersPrinted,
 };

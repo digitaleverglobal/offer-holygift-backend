@@ -722,6 +722,12 @@ const ensureScratchCardColumns = async () => {
     stickerPrintedAt: DataTypes.DATE,
     deliveryArea: DataTypes.STRING(16),
     codAmount: DataTypes.DECIMAL(10, 2),
+    district: DataTypes.STRING(64),
+    paymentStatus: DataTypes.STRING(16),
+    paymentAmount: DataTypes.DECIMAL(10, 2),
+    paymentTranId: DataTypes.STRING(64),
+    paymentValId: DataTypes.STRING(64),
+    paidAt: DataTypes.DATE,
   };
   for (const [columnName, type] of Object.entries(assignmentColumns)) {
     if (!hasColumn(tableDefinition, columnName)) {

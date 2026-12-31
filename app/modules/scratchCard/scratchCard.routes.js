@@ -10,6 +10,9 @@ const { isCustomer } = require("./scratchCard.service");
 router.get(   "/check",  Controller.checkPhone);
 router.get(   "/track",  Controller.trackByPhone);
 router.post(  "/submit", uploadSingle, Controller.submit);
+// Next.js payment routes only (x-proxy-secret); checked in the controller.
+router.get(   "/internal/payment/:ref",  Controller.getOnlinePayment);
+router.post(  "/internal/payment/:ref",  Controller.recordOnlinePayment);
 // Every staff role other than admin/superAdmin is an agent and gets its own
 // assigned claims only; the service enforces that. Customers are kept out.
 const ADMINS = [ENUM_USER_ROLE.SUPER_ADMIN, ENUM_USER_ROLE.ADMIN];
